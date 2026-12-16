@@ -440,6 +440,10 @@ ModelDeck is open source and we welcome contributions. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to get started, how to run the
 project locally, how to open pull requests, and our commit style.
 
+New here? Start with a
+[`good first issue`](https://github.com/patilakshay111/Modeldeck-Ai-Influencer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) —
+small, well-scoped, no API key needed. Maintainer responds within 24h.
+
 Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
 
 ## Security
@@ -451,11 +455,15 @@ See [SECURITY.md](SECURITY.md) for how to report vulnerabilities.
 Thanks to everyone who helps build ModelDeck! Want in? Pick a
 [`good first issue`](https://github.com/patilakshay111/Modeldeck-Ai-Influencer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
-| Contributor | |
-|---|---|
-| **Akshay Patil** — [@patilakshay111](https://github.com/patilakshay111) | Creator / maintainer |
+[![Contributors](https://contrib.rocks/image?repo=patilakshay111/Modeldeck-Ai-Influencer)](https://github.com/patilakshay111/Modeldeck-Ai-Influencer/graphs/contributors)
 
 Full graph: [Contributors](https://github.com/patilakshay111/Modeldeck-Ai-Influencer/graphs/contributors)
+
+## ⭐ Star History
+
+If ModelDeck helps you, give it a ⭐ — it helps others find it.
+
+[![Star History Chart](https://api.star-history.com/svg?repos=patilakshay111/Modeldeck-Ai-Influencer&type=Date)](https://star-history.com/#patilakshay111/Modeldeck-Ai-Influencer&Date)
 
 ## Author
 
