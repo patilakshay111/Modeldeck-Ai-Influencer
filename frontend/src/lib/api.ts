@@ -19,6 +19,8 @@ export type ModelTask =
 export interface ModelSummary {
   key: string;
   displayName: string;
+  /** Which provider serves this model: "fal" | "hiapi" | "openai" | "direct". */
+  provider: string;
   task: ModelTask;
   /** False when the model cannot run on this host yet. */
   available: boolean;
@@ -75,6 +77,8 @@ export interface Influencer {
   version: number;
   kitStatus: "none" | "building" | "ready" | "failed";
   kitJobs: Array<{ modelKey: string; providerJobId: string; role: string }>;
+  /** Model chosen to build the kit images, when the user picked one. */
+  kitModel?: string;
   createdAt: number;
 }
 
@@ -84,6 +88,8 @@ export interface CreateInfluencerInput {
   description?: string;
   image: string;
   buildKit?: boolean;
+  /** Optional edit/character model to build the kit images with. */
+  kitModel?: string;
 }
 
 export interface Workflow {
@@ -208,6 +214,8 @@ export interface JobStatus {
   jobId: string;
   status: "queued" | "running" | "completed" | "failed";
   modelKey: string;
+  displayName?: string;
+  provider?: string;
   error: string | null;
   output: Asset[];
 }
@@ -402,6 +410,12 @@ export const api = {
       `/api/studio/canvases/${id}/run`,
       { method: "POST", json: { nodeId } },
     ),
+
+  /** Clear every node's run result; prompts, models and wires stay. */
+  resetCanvas: (id: string) =>
+    request<{ canvas: Canvas }>(`/api/studio/canvases/${id}/reset`, {
+      method: "POST",
+    }),
 
   canvasNode: (id: string, nodeId: string) =>
     request<{ node: CanvasNode }>(`/api/studio/canvases/${id}/node/${nodeId}`),

@@ -10,10 +10,17 @@
 
 import { z } from "zod";
 import type { AppContext, User } from "../context.js";
-import { findModel, publicCatalogue } from "../models/registry.js";
+import {
+  findModel,
+  modelForReferences,
+  publicCatalogue,
+} from "../models/registry.js";
 import { imageTierPrices, priceRun } from "../models/pricing.js";
 import { ProviderError } from "../providers/types.js";
-import { resolveNodeReferences } from "../data/canvases.js";
+import {
+  imageByHandle,
+  orderedNodeReferences,
+} from "../data/canvases.js";
 import { fallbackPlan, planCost } from "../agent/store.js";
 import { planWithLlm } from "../agent/planner.js";
 import { MCP_PROTOCOL_VERSION, MCP_SERVER_NAME, MCP_SERVER_VERSION } from "./catalog.js";
@@ -51,12 +58,12 @@ const pollJob = async (context: AppContext, jobId: string): Promise<void> => {
       const bundle = await provider.result(model, job.providerJobId);
       const assets = [];
       for (const asset of bundle.assets) {
-        assets.push(await context.storage.copyRemote(asset));
+        assets.push(await context.storage.copyRemote(asset, job.modelKey));
       }
       const raw = bundle.raw as { kind?: string; bytes?: Buffer; contentType?: string };
       if (raw?.kind === "openai-video-bytes" && raw.bytes) {
         assets.push(
-          await context.storage.saveBytes(raw.bytes, raw.contentType ?? "video/mp4", "sora"),
+          await context.storage.saveBytes(raw.bytes, raw.contentType ?? "video/mp4", "sora", job.modelKey),
         );
       }
       context.jobs.update(jobId, { state: "completed", assets, error: null });
@@ -97,7 +104,15 @@ const submitGeneration = async (
   if (model.acceptsReferenceImages && (args.images?.length ?? 0) === 0) {
     throw new Error(`${model.displayName} needs at least one reference image.`);
   }
-  const price = priceRun(model, {
+  // References attached to a text-to-image model run its paired
+  // edit/character variant instead (same provider); none → fail loudly.
+  const effective = modelForReferences(model, (args.images?.length ?? 0) > 0);
+  if ((args.images?.length ?? 0) > 0 && !effective.acceptsReferenceImages) {
+    throw new Error(
+      `${model.displayName} can't take reference images. Use its Character/edit variant instead.`,
+    );
+  }
+  const price = priceRun(effective, {
     resolution: args.resolution,
     durationSeconds: args.duration ? Number(args.duration) : undefined,
     edit: (args.images?.length ?? 0) > 0,
@@ -108,7 +123,7 @@ const submitGeneration = async (
       `Insufficient credits: need ${price.credits}, have ${user.balanceMillicredits / 1000}.`,
     );
   }
-  const submitted = await provider.submit(model, {
+  const submitted = await provider.submit(effective, {
     prompt: args.prompt,
     images: args.images,
     aspectRatio: args.aspectRatio,
@@ -119,8 +134,8 @@ const submitGeneration = async (
   });
   const job = context.jobs.create({
     userId: user.id,
-    modelKey: model.key,
-    provider: model.provider,
+    modelKey: effective.key,
+    provider: effective.provider,
     providerJobId: submitted.providerJobId,
     prompt: args.prompt ?? "",
     referenceImages: args.images ?? [],
@@ -286,6 +301,20 @@ export const executeTool = async (
       const handle = String(args["handle"] ?? "");
       const image = String(args["image"] ?? "");
       if (!handle.trim() || !image.trim()) throw new Error("handle and image are required.");
+      // Optional kit model: must consume the face reference (text picks are
+      // upgraded to their edit/character variant, as in the REST route).
+      let kitModelKey: string | undefined;
+      if (typeof args["kitModel"] === "string" && args["kitModel"].trim()) {
+        const picked = findModel(String(args["kitModel"]));
+        if (!picked) throw new Error(`Unknown kit model "${String(args["kitModel"])}".`);
+        const effective = modelForReferences(picked, true);
+        if (!effective.acceptsReferenceImages) {
+          throw new Error(
+            `${picked.displayName} can't take a face reference. Pick an edit/character model for the kit.`,
+          );
+        }
+        kitModelKey = effective.key;
+      }
       try {
         const influencer = context.collections.createInfluencer(user.id, {
           handle,
@@ -293,9 +322,10 @@ export const executeTool = async (
           description: typeof args["description"] === "string" ? args["description"] : "",
           image,
           kitStatus: "building",
+          ...(kitModelKey ? { kitModel: kitModelKey } : {}),
         });
         if (args["buildKit"] !== false) {
-          void buildKit(context, influencer.id, user.id, image);
+          void buildKit(context, influencer.id, user.id, image, kitModelKey);
         }
         return { influencer };
       } catch (cause) {
@@ -344,12 +374,13 @@ export const executeTool = async (
     case "get_canvas": {
       const canvas = context.canvases.find(String(args["canvasId"] ?? ""), user.id);
       if (!canvas) throw new Error("Unknown canvas.");
+      const images = imageByHandle(context.collections.listInfluencers(user.id));
       return {
         canvas: {
           ...canvas,
           nodes: canvas.nodes.map((node) => ({
             ...node,
-            data: { ...node.data, resolvedReferences: resolveNodeReferences(canvas, node) },
+            data: { ...node.data, resolvedReferences: orderedNodeReferences(canvas, node, images) },
           })),
         },
       };
@@ -381,7 +412,11 @@ export const executeTool = async (
       const node = canvas.nodes.find((entry) => entry.id === args["nodeId"]);
       if (!node) throw new Error("Unknown node. Call get_canvas first.");
       if (!node.data.model) throw new Error("This node has no model set.");
-      const references = resolveNodeReferences(canvas, node);
+      const references = orderedNodeReferences(
+        canvas,
+        node,
+        imageByHandle(context.collections.listInfluencers(user.id)),
+      );
       const result = await submitGeneration(context, user, {
         modelKey: node.data.model,
         prompt: node.data.prompt,
@@ -640,22 +675,40 @@ const buildKit = async (
   influencerId: string,
   userId: string,
   anchorUrl: string,
+  kitModelKey?: string,
 ): Promise<void> => {
-  const provider = context.providerFor("fal");
-  if (!provider?.configured) {
-    context.collections.updateInfluencer(userId, influencerId, { kitStatus: "failed" });
-    return;
-  }
-  for (const modelKey of ["flux-2-multiple-angles", "flux-2-full-portrait", "bagel"]) {
-    const model = findModel(modelKey);
+  const legs: Array<{ modelKey: string; role: string; prompt: string }> =
+    kitModelKey
+      ? [
+          {
+            modelKey: kitModelKey,
+            role: "turnaround",
+            prompt: `Keep the exact same person from the reference image: identical face. six-view character turnaround of the same person, consistent face, front / 3/4 left / 3/4 right / profile left / profile right / back, neutral lighting, white background, full body, photorealistic`,
+          },
+          {
+            modelKey: kitModelKey,
+            role: "full-body",
+            prompt: `Keep the exact same person from the reference image: identical face. full body portrait of the same person, consistent face, neutral lighting, studio background, photorealistic`,
+          },
+          { modelKey: "bagel", role: "spec", prompt: "" },
+        ]
+      : [
+          { modelKey: "flux-2-multiple-angles", role: "turnaround", prompt: "" },
+          { modelKey: "flux-2-full-portrait", role: "full-body", prompt: "" },
+          { modelKey: "bagel", role: "spec", prompt: "" },
+        ];
+  for (const leg of legs) {
+    const model = findModel(leg.modelKey);
     if (!model) continue;
+    const provider = context.providerFor(model.provider);
+    if (!provider?.configured) continue;
     try {
-      const submitted = await provider.submit(model, { images: [anchorUrl], prompt: "" });
+      const submitted = await provider.submit(model, { images: [anchorUrl], prompt: leg.prompt });
       const current = context.collections
         .listInfluencers(userId)
         .find((entry) => entry.id === influencerId);
       context.collections.updateInfluencer(userId, influencerId, {
-        kitJobs: [...(current?.kitJobs ?? []), { modelKey, providerJobId: submitted.providerJobId, role: "kit" }],
+        kitJobs: [...(current?.kitJobs ?? []), { modelKey: leg.modelKey, providerJobId: submitted.providerJobId, role: leg.role }],
       });
     } catch {
       // A failed kit leg never blocks the character itself.

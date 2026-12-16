@@ -20,8 +20,13 @@ backend/data/users.json
 backend/data/collections.json
 backend/data/canvases.json
 backend/data/agent.json
+backend/data/jobs.json
 .cache/
 .tmp/
+*.tmp-restore.mjs
+
+# Local code index (CodeGraph) — machine-specific, regenerate with `codegraph init`.
+.codegraph/
 
 # Editor and OS noise
 .DS_Store

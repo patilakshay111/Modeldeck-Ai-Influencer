@@ -24,7 +24,11 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { AppContext } from "../context.js";
-import { findModel, publicCatalogue } from "../models/registry.js";
+import {
+  findModel,
+  modelForReferences,
+  publicCatalogue,
+} from "../models/registry.js";
 import { imageTierPrices, priceRun } from "../models/pricing.js";
 import { requireUser } from "./auth.js";
 import { ProviderError } from "../providers/types.js";
@@ -34,7 +38,11 @@ import type { CharacterReference } from "../data/collections.js";
 const generateSchema = z.object({
   modelKey: z.string().min(1),
   prompt: z.string().max(20_000).optional(),
-  images: z.array(z.string().url()).max(8).optional(),
+  // Reference images: absolute http(s) URLs as usual, but also site-relative
+  // paths (character portraits like "/assets/influencers/zoe.jpg" resolve
+  // against the public origin). Strict `.url()` rejected those with a bare
+  // "Invalid url", so resolution happens just below instead.
+  images: z.array(z.string().min(1).max(2000)).max(8).optional(),
   aspectRatio: z.string().max(32).optional(),
   resolution: z.string().max(32).optional(),
   duration: z.string().max(16).optional(),
@@ -49,6 +57,8 @@ const influencerSchema = z.object({
   image: z.string().url(),
   /** When true, immediately build the identity kit from the anchor image. */
   buildKit: z.boolean().optional().default(true),
+  /** Optional edit/character model to build the kit images with. */
+  kitModel: z.string().max(64).optional(),
 });
 
 /** A reference image uploaded from the browser, as a data URL. */
@@ -96,13 +106,13 @@ const pollProvider = async (
       const bundle = await provider.result(model, job.providerJobId);
       const assets = [];
       for (const asset of bundle.assets) {
-        assets.push(await context.storage.copyRemote(asset));
+        assets.push(await context.storage.copyRemote(asset, job.modelKey));
       }
       // OpenAI returns bytes rather than a URL.
       const raw = bundle.raw as { kind?: string; bytes?: Buffer; contentType?: string };
       if (raw?.kind === "openai-video-bytes" && raw.bytes) {
         assets.push(
-          await context.storage.saveBytes(raw.bytes, raw.contentType ?? "video/mp4", "sora"),
+          await context.storage.saveBytes(raw.bytes, raw.contentType ?? "video/mp4", "sora", job.modelKey),
         );
       }
       context.jobs.update(jobId, { state: "completed", assets, error: null });
@@ -208,13 +218,45 @@ export const registerStudioRoutes = (
         message: `${model.displayName} needs at least one reference image.`,
       });
     }
-    const price = priceRun(model, {
+    // Character portraits can be site-relative ("/assets/..."). Resolve them
+    // against the public origin; anything else must be an http(s) URL.
+    const images: string[] = [];
+    for (const raw of parsed.data.images ?? []) {
+      const value = raw.trim();
+      if (value.startsWith("/")) {
+        images.push(`${context.config.PUBLIC_ORIGIN}${value}`);
+        continue;
+      }
+      try {
+        const url = new URL(value);
+        if (url.protocol !== "http:" && url.protocol !== "https:") {
+          throw new Error("not http(s)");
+        }
+        images.push(url.toString());
+      } catch {
+        return reply.code(400).send({
+          error: "invalid_input",
+          message: "Invalid url: reference images must be URLs or site paths.",
+        });
+      }
+    }
+    // Attached references (incl. @character portraits) can't run on a
+    // text-to-image model: switch to its paired edit/character variant
+    // (same provider/price), or fail loudly when none exists.
+    const effective = modelForReferences(model, images.length > 0);
+    if (images.length > 0 && !effective.acceptsReferenceImages) {
+      return reply.code(400).send({
+        error: "invalid_input",
+        message: `${model.displayName} can't take reference images. Pick its Character/edit variant instead.`,
+      });
+    }
+    const price = priceRun(effective, {
       resolution: parsed.data.resolution,
       durationSeconds: parsed.data.duration
         ? Number(parsed.data.duration)
         : undefined,
-      edit: (parsed.data.images?.length ?? 0) > 0,
-      referenceCount: parsed.data.images?.length ?? 0,
+      edit: images.length > 0,
+      referenceCount: images.length,
     });
     if (user.balanceMillicredits < price.millicredits) {
       return reply.code(402).send({
@@ -226,9 +268,9 @@ export const registerStudioRoutes = (
     }
 
     try {
-      const submitted = await provider.submit(model, {
-        prompt: applyRealism(parsed.data.prompt, model.task),
-        images: parsed.data.images,
+      const submitted = await provider.submit(effective, {
+        prompt: applyRealism(parsed.data.prompt, effective.task),
+        images: images.length > 0 ? images : undefined,
         aspectRatio: parsed.data.aspectRatio,
         resolution: parsed.data.resolution,
         duration: parsed.data.duration,
@@ -237,11 +279,11 @@ export const registerStudioRoutes = (
       });
       const job = context.jobs.create({
         userId: user.id,
-        modelKey: model.key,
-        provider: model.provider,
+        modelKey: effective.key,
+        provider: effective.provider,
         providerJobId: submitted.providerJobId,
         prompt: parsed.data.prompt ?? "",
-        referenceImages: parsed.data.images ?? [],
+        referenceImages: images,
         costMillicredits: price.millicredits,
       });
       context.users.addBalance(user.id, -price.millicredits);
@@ -273,6 +315,8 @@ export const registerStudioRoutes = (
       jobId: current.id,
       status: current.state,
       modelKey: current.modelKey,
+      displayName: findModel(current.modelKey)?.displayName ?? current.modelKey,
+      provider: current.provider,
       error: current.error,
       output: current.assets,
     });
@@ -285,6 +329,8 @@ export const registerStudioRoutes = (
       jobs: context.jobs.listForUser(user.id).map((job) => ({
         jobId: job.id,
         modelKey: job.modelKey,
+        displayName: findModel(job.modelKey)?.displayName ?? job.modelKey,
+        provider: job.provider,
         status: job.state,
         prompt: job.prompt,
         createdAt: job.createdAt,
@@ -306,6 +352,8 @@ export const registerStudioRoutes = (
           contentType: asset.contentType,
           isVideo: asset.isVideo,
           modelKey: job.modelKey,
+          displayName: findModel(job.modelKey)?.displayName ?? job.modelKey,
+          provider: job.provider,
           prompt: job.prompt,
           jobId: job.id,
           createdAt: job.createdAt,
@@ -364,6 +412,39 @@ export const registerStudioRoutes = (
         .code(400)
         .send({ error: "invalid_input", message: parsed.error.issues[0]?.message });
     }
+    // Optional kit model: must be able to consume the face anchor. A
+    // text-to-image pick is upgraded to its edit/character variant (the
+    // effective key is what gets stored and run).
+    let kitModelKey: string | undefined;
+    if (parsed.data.kitModel) {
+      const picked = findModel(parsed.data.kitModel);
+      if (!picked) {
+        return reply.code(400).send({
+          error: "invalid_input",
+          message: `Unknown kit model "${parsed.data.kitModel}".`,
+        });
+      }
+      const effective = modelForReferences(picked, true);
+      if (!effective.acceptsReferenceImages) {
+        return reply.code(400).send({
+          error: "invalid_input",
+          message: `${picked.displayName} can't take a face reference. Pick an edit/character model for the kit.`,
+        });
+      }
+      if (!effective.available) {
+        return reply.code(400).send({
+          error: "invalid_input",
+          message: effective.unavailableReason ?? `${effective.displayName} is unavailable.`,
+        });
+      }
+      if (!context.providerFor(effective.provider)?.configured) {
+        return reply.code(503).send({
+          error: "provider_unavailable",
+          message: `No ${effective.provider} provider is configured on this host.`,
+        });
+      }
+      kitModelKey = effective.key;
+    }
     try {
       const influencer = context.collections.createInfluencer(user.id, {
         handle: parsed.data.handle,
@@ -371,10 +452,11 @@ export const registerStudioRoutes = (
         description: parsed.data.description ?? "",
         image: parsed.data.image,
         kitStatus: "building",
+        ...(kitModelKey ? { kitModel: kitModelKey } : {}),
       });
 
       if (parsed.data.buildKit) {
-        void buildIdentityKit(context, influencer.id, user.id, parsed.data.image);
+        void buildIdentityKit(context, influencer.id, user.id, parsed.data.image, kitModelKey);
       }
 
       return reply.code(201).send({ influencer });
@@ -489,65 +571,85 @@ export const registerStudioRoutes = (
   });
 };
 
-/** Build an identity kit from one face photo: turnaround + full body + spec. */
+/** Kit prompts for a user-chosen edit model (the dedicated Flux kit models
+ *  carry their own defaults, so legacy legs send an empty prompt). */
+const KIT_TURNAROUND_PROMPT =
+  "six-view character turnaround of the same person, consistent face, front / 3/4 left / 3/4 right / profile left / profile right / back, neutral lighting, white background, full body, photorealistic";
+const KIT_FULLBODY_PROMPT =
+  "full body portrait of the same person, consistent face, neutral lighting, studio background, photorealistic";
+
+/** Build an identity kit from one face photo: turnaround + full body + spec.
+ *  With a chosen kit model, both image legs run on it (spec stays Bagel
+ *  when fal is configured); without one, the dedicated Flux kit models run. */
 async function buildIdentityKit(
   context: AppContext,
   influencerId: string,
   userId: string,
   anchorUrl: string,
+  kitModelKey?: string,
 ): Promise<void> {
-  const provider = context.providerFor("fal");
-  if (!provider?.configured) {
-    context.collections.updateInfluencer(userId, influencerId, {
-      kitStatus: "failed",
-    });
-    return;
-  }
-
-  const multipleAngles = findModel("flux-2-multiple-angles");
-  const fullPortrait = findModel("flux-2-full-portrait");
-  const bagel = findModel("bagel");
-  if (!multipleAngles || !fullPortrait || !bagel) {
-    context.collections.updateInfluencer(userId, influencerId, {
-      kitStatus: "failed",
-    });
-    return;
-  }
+  const legs: Array<{ modelKey: string; role: string; prompt: string }> =
+    kitModelKey
+      ? [
+          {
+            modelKey: kitModelKey,
+            role: "turnaround",
+            prompt: `Keep the exact same person from the reference image: identical face. ${KIT_TURNAROUND_PROMPT}`,
+          },
+          {
+            modelKey: kitModelKey,
+            role: "full-body",
+            prompt: `Keep the exact same person from the reference image: identical face. ${KIT_FULLBODY_PROMPT}`,
+          },
+          { modelKey: "bagel", role: "spec", prompt: "" },
+        ]
+      : [
+          { modelKey: "flux-2-multiple-angles", role: "turnaround", prompt: "" },
+          { modelKey: "flux-2-full-portrait", role: "full-body", prompt: "" },
+          { modelKey: "bagel", role: "spec", prompt: "" },
+        ];
 
   const kitJobs: Array<{ modelKey: string; providerJobId: string; role: string }> =
     [];
 
-  const submit = async (modelKey: string, role: string): Promise<void> => {
-    const model = findModel(modelKey);
-    if (!model) return;
-    try {
-      const submitted = await provider.submit(model, {
-        images: [anchorUrl],
-        prompt: "",
-      });
-      kitJobs.push({ modelKey, providerJobId: submitted.providerJobId, role });
-    } catch {
-      // Swallow individual failures; the influencer still exists, kit just
-      // won't have every reference.
-    }
-  };
+  await Promise.all(
+    legs.map(async (leg) => {
+      const model = findModel(leg.modelKey);
+      if (!model) return;
+      const provider = context.providerFor(model.provider);
+      if (!provider?.configured) return;
+      try {
+        const submitted = await provider.submit(model, {
+          images: [anchorUrl],
+          prompt: leg.prompt,
+        });
+        kitJobs.push({
+          modelKey: leg.modelKey,
+          providerJobId: submitted.providerJobId,
+          role: leg.role,
+        });
+      } catch {
+        // Swallow individual failures; the influencer still exists, kit just
+        // won't have every reference.
+      }
+    }),
+  );
 
-  await Promise.all([
-    submit("flux-2-multiple-angles", "turnaround"),
-    submit("flux-2-full-portrait", "full-body"),
-    submit("bagel", "spec"),
-  ]);
+  if (kitJobs.length === 0) {
+    context.collections.updateInfluencer(userId, influencerId, {
+      kitStatus: "failed",
+    });
+    return;
+  }
 
   context.collections.updateInfluencer(userId, influencerId, {
     kitJobs,
   });
 }
 
-/** Poll in-flight kit jobs and fold completed results into the influencer. */
+/** Poll in-flight kit jobs and fold completed results into the influencer.
+ *  Each leg polls its own model's provider (kit model may not be fal). */
 async function pollKitJobs(context: AppContext, influencer: any): Promise<void> {
-  const provider = context.providerFor("fal");
-  if (!provider?.configured) return;
-
   const stillRunning: Array<{ modelKey: string; providerJobId: string; role: string }> =
     [];
   const references: CharacterReference[] =
@@ -559,6 +661,12 @@ async function pollKitJobs(context: AppContext, influencer: any): Promise<void> 
   for (const job of influencer.kitJobs) {
     const model = findModel(job.modelKey);
     if (!model) continue;
+    const provider = context.providerFor(model.provider);
+    if (!provider?.configured) {
+      stillRunning.push(job);
+      allDone = false;
+      continue;
+    }
     try {
       const status = await provider.status(model, job.providerJobId);
       if (status.state === "completed") {
@@ -568,11 +676,9 @@ async function pollKitJobs(context: AppContext, influencer: any): Promise<void> 
             url: asset.url,
             role: job.role as CharacterReference["role"],
             source:
-              job.modelKey === "flux-2-multiple-angles"
-                ? "generated-multiple-angles"
-                : job.modelKey === "flux-2-full-portrait"
-                  ? "generated-full-body"
-                  : "generated-multiple-angles",
+              job.role === "full-body"
+                ? "generated-full-body"
+                : "generated-multiple-angles",
           });
         }
         if (job.modelKey === "bagel") {

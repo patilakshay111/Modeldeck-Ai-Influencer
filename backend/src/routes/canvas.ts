@@ -15,9 +15,13 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { AppContext } from "../context.js";
 import { requireUser } from "./auth.js";
-import { findModel } from "../models/registry.js";
+import { findModel, modelForReferences } from "../models/registry.js";
 import { priceRun } from "../models/pricing.js";
-import { resolveNodeReferences, type CanvasNode } from "../data/canvases.js";
+import {
+  imageByHandle,
+  orderedNodeReferences,
+  type CanvasNode,
+} from "../data/canvases.js";
 import { ProviderError } from "../providers/types.js";
 import { applyRealism } from "../prompts/realism.js";
 
@@ -110,14 +114,16 @@ export const registerCanvasRoutes = (
     if (!canvas) {
       return reply.code(404).send({ error: "not_found", message: "Unknown canvas." });
     }
-    // Each node reports the reference images it would send, so the direction
-    // of every wire is visible: a node's references are the outputs of the
-    // nodes it is wired to.
+    // Each node reports the reference images it would send, in run order:
+    // @mentioned characters first (own prompt, then inherited from
+    // ancestors — the main node's character anchors the whole flow), then
+    // wired upstream outputs. So the direction of every wire is visible.
+    const images = imageByHandle(context.collections.listInfluencers(user.id));
     const nodes = canvas.nodes.map((node) => ({
       ...node,
       data: {
         ...node.data,
-        resolvedReferences: resolveNodeReferences(canvas, node),
+        resolvedReferences: orderedNodeReferences(canvas, node, images),
       },
     }));
     return reply.send({ canvas: { ...canvas, nodes } });
@@ -164,6 +170,42 @@ export const registerCanvasRoutes = (
       return reply.code(404).send({ error: "not_found", message: "Unknown canvas." });
     }
     return reply.send({ ok: true });
+  });
+
+  /**
+   * Reset every node's run state (output, job, status, error) while keeping
+   * the graph itself — models, prompts, settings, wires, positions. A
+   * dedicated runtime write because result fields are server-owned and a
+   * normal autosave PATCH deliberately cannot clear them. Generated files
+   * themselves are untouched (they also live in the Library / Pictures).
+   */
+  app.post("/api/studio/canvases/:id/reset", async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return reply;
+    const { id } = request.params as { id: string };
+    const canvas = context.canvases.find(id, user.id);
+    if (!canvas) {
+      return reply.code(404).send({ error: "not_found", message: "Unknown canvas." });
+    }
+    const updated = context.canvases.update(
+      id,
+      user.id,
+      {
+        nodes: canvas.nodes.map((node) => ({
+          ...node,
+          data: {
+            ...node.data,
+            output: undefined,
+            outputKind: undefined,
+            jobId: undefined,
+            status: "idle" as const,
+            error: null,
+          },
+        })),
+      },
+      { runtime: true },
+    );
+    return reply.send({ canvas: updated });
   });
 
   // ── Running one node ────────────────────────────────────────────────────
@@ -218,19 +260,39 @@ export const registerCanvasRoutes = (
       });
     }
 
-    const references = resolveNodeReferences(canvas, node);
-    if (model.acceptsReferenceImages && references.length === 0) {
+    // References in run order: @mentioned characters first — this node's
+    // own prompt, then inherited from ancestors, so "@zoe" on the main
+    // node anchors every downstream scene — then wired upstream outputs
+    // (the base portrait, which carries dress/style). See
+    // orderedNodeReferences in data/canvases.ts.
+    const references = orderedNodeReferences(
+      canvas,
+      node,
+      imageByHandle(context.collections.listInfluencers(user.id)),
+    );
+    // A text-to-image model cannot consume references: when any are
+    // attached (wired output or @character), run its paired edit/character
+    // variant instead — same provider and usually same price. With no
+    // variant, fail loudly rather than silently generating a stranger.
+    const effective = modelForReferences(model, references.length > 0);
+    if (references.length > 0 && !effective.acceptsReferenceImages) {
       return reply.code(400).send({
         error: "invalid_input",
-        message: `${model.displayName} needs a reference image. Wire an upstream node into this one.`,
+        message: `${model.displayName} can't take reference images. Switch this node to its Character/edit variant, or remove the reference.`,
       });
     }
-    if (model.acceptsPrompt && !node.data.prompt?.trim()) {
+    if (effective.acceptsReferenceImages && references.length === 0) {
+      return reply.code(400).send({
+        error: "invalid_input",
+        message: `${effective.displayName} needs a reference image. Wire an upstream node into this one or @mention a character.`,
+      });
+    }
+    if (effective.acceptsPrompt && !node.data.prompt?.trim()) {
       return reply
         .code(400)
-        .send({ error: "invalid_input", message: `${model.displayName} needs a prompt.` });
+        .send({ error: "invalid_input", message: `${effective.displayName} needs a prompt.` });
     }
-    const price = priceRun(model, {
+    const price = priceRun(effective, {
       resolution: node.data.quality,
       durationSeconds: node.data.duration
         ? Number(node.data.duration)
@@ -247,8 +309,8 @@ export const registerCanvasRoutes = (
     }
 
     try {
-      const submitted = await provider.submit(model, {
-        prompt: applyRealism(node.data.prompt, model.task),
+      const submitted = await provider.submit(effective, {
+        prompt: applyRealism(node.data.prompt, effective.task),
         images: references.length > 0 ? references : undefined,
         aspectRatio: node.data.aspect,
         resolution: node.data.quality,
@@ -256,29 +318,34 @@ export const registerCanvasRoutes = (
       });
       const job = context.jobs.create({
         userId: user.id,
-        modelKey: model.key,
-        provider: model.provider,
+        modelKey: effective.key,
+        provider: effective.provider,
         providerJobId: submitted.providerJobId,
         prompt: node.data.prompt ?? "",
         referenceImages: references,
         costMillicredits: price.millicredits,
       });
       context.users.addBalance(user.id, -price.millicredits);
-      const updated = context.canvases.update(id, user.id, {
-        nodes: canvas.nodes.map((entry) =>
-          entry.id === node.id
-            ? {
-                ...entry,
-                data: {
-                  ...entry.data,
-                  jobId: job.id,
-                  status: "queued" as const,
-                  error: null,
-                },
-              }
-            : entry,
-        ),
-      });
+      const updated = context.canvases.update(
+        id,
+        user.id,
+        {
+          nodes: canvas.nodes.map((entry) =>
+            entry.id === node.id
+              ? {
+                  ...entry,
+                  data: {
+                    ...entry.data,
+                    jobId: job.id,
+                    status: "queued" as const,
+                    error: null,
+                  },
+                }
+              : entry,
+          ),
+        },
+        { runtime: true },
+      );
       return reply.code(202).send({
         jobId: job.id,
         references,
@@ -313,11 +380,55 @@ export const registerCanvasRoutes = (
     }
     const jobId = node.data.jobId;
     if (!jobId) {
-      return reply.send({ node });
+      // The node never got a job pointer (autosave raced the run, or the
+      // pointer was wiped). Never leave it "queued" forever — fail it with
+      // a clear message so the user can just run again.
+      const updated = context.canvases.update(
+        id,
+        user.id,
+        {
+          nodes: canvas.nodes.map((entry) =>
+            entry.id === nodeId &&
+            (entry.data.status === "queued" || entry.data.status === "running")
+              ? {
+                  ...entry,
+                  data: {
+                    ...entry.data,
+                    status: "failed" as const,
+                    error: "This run lost its job. Run the node again.",
+                  },
+                }
+              : entry,
+          ),
+        },
+        { runtime: true },
+      );
+      return reply.send({ node: updated?.nodes.find((entry) => entry.id === nodeId) ?? node });
     }
     const job = context.jobs.getForUser(jobId, user.id);
     if (!job) {
-      return reply.send({ node });
+      // The job vanished (server restarted; in-memory jobs do not survive).
+      // Fail the node instead of polling a ghost forever.
+      const updated = context.canvases.update(
+        id,
+        user.id,
+        {
+          nodes: canvas.nodes.map((entry) =>
+            entry.id === nodeId
+              ? {
+                  ...entry,
+                  data: {
+                    ...entry.data,
+                    status: "failed" as const,
+                    error: "The job was lost when the server restarted. Run the node again.",
+                  },
+                }
+              : entry,
+          ),
+        },
+        { runtime: true },
+      );
+      return reply.send({ node: updated?.nodes.find((entry) => entry.id === nodeId) ?? node });
     }
     // Poll the provider once and fold the result into the node.
     const provider = context.providerFor(job.provider);
@@ -329,7 +440,7 @@ export const registerCanvasRoutes = (
           const bundle = await provider.result(model, job.providerJobId);
           const assets = [];
           for (const asset of bundle.assets) {
-            assets.push(await context.storage.copyRemote(asset));
+            assets.push(await context.storage.copyRemote(asset, job.modelKey));
           }
           const raw = bundle.raw as {
             kind?: string;
@@ -342,6 +453,7 @@ export const registerCanvasRoutes = (
                 raw.bytes,
                 raw.contentType ?? "video/mp4",
                 "sora",
+                job.modelKey,
               ),
             );
           }
@@ -359,22 +471,27 @@ export const registerCanvasRoutes = (
       }
     }
     const current = context.jobs.get(job.id)!;
-    const updated = context.canvases.update(id, user.id, {
-      nodes: canvas.nodes.map((entry) =>
-        entry.id === nodeId
-          ? {
-              ...entry,
-              data: {
-                ...entry.data,
-                status: current.state,
-                error: current.error,
-                output: current.assets[0]?.url ?? entry.data.output,
-                outputKind: current.assets[0]?.isVideo ? "video" : "image",
-              },
-            }
-          : entry,
-      ),
-    });
+    const updated = context.canvases.update(
+      id,
+      user.id,
+      {
+        nodes: canvas.nodes.map((entry) =>
+          entry.id === nodeId
+            ? {
+                ...entry,
+                data: {
+                  ...entry.data,
+                  status: current.state,
+                  error: current.error,
+                  output: current.assets[0]?.url ?? entry.data.output,
+                  outputKind: current.assets[0]?.isVideo ? "video" : "image",
+                },
+              }
+            : entry,
+        ),
+      },
+      { runtime: true },
+    );
     return reply.send({ node: updated?.nodes.find((entry) => entry.id === nodeId) });
   });
 };

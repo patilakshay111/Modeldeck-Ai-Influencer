@@ -23,6 +23,7 @@ import type { AppContext } from "../context.js";
 import { issueToken, verifyToken } from "../auth/token.js";
 import { isPatFormat, PAT_DEFAULT_DAYS, PAT_MAX_DAYS } from "../auth/pat.js";
 import { publicUser, verifyPassword, type User } from "../auth/users.js";
+import { seedCanvasesForUsers } from "../data/canvas-presets.js";
 
 const registerSchema = z.object({
   email: z.string().email(),
@@ -111,6 +112,12 @@ export const registerAuthRoutes = (
     }
     try {
       const user = await context.users.create(parsed.data);
+      // New accounts start with the preset canvases (gym, office, beach…).
+      try {
+        seedCanvasesForUsers(context.canvases, [user.id]);
+      } catch {
+        // Seeding is cosmetic at signup; never fail registration for it.
+      }
       return reply.code(201).send({ token: issue(user.id), user: publicUser(user) });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Registration failed.";

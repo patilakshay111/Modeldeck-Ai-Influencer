@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
+import { AssetCaption } from "../components/AssetCaption";
 
 interface LibraryAsset {
   url: string;
   contentType: string | null;
   isVideo: boolean;
   modelKey: string;
+  displayName?: string;
+  provider?: string;
   prompt: string;
   jobId: string;
   createdAt: number;
@@ -50,10 +53,13 @@ export const LibraryPage = () => {
               ) : (
                 <img src={asset.url} alt={asset.prompt} />
               )}
-              <figcaption>
-                {asset.modelKey}
-                {asset.prompt ? ` · ${asset.prompt}` : ""}
-              </figcaption>
+              <AssetCaption
+                displayName={asset.displayName}
+                modelKey={asset.modelKey}
+                provider={asset.provider}
+                prompt={asset.prompt}
+                url={asset.url}
+              />
             </figure>
           ))}
           {assets.length === 0 && !error ? (

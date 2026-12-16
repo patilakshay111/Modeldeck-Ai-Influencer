@@ -21,6 +21,13 @@ const envSchema = z.object({
   STORAGE_DIR: z.string().min(1).default("./storage"),
 
   /**
+   * Where generations are also mirrored for browsing outside the app
+   * (default: ~/Pictures/ModelDeck on Windows). Set to override, or to
+   * "off" to disable mirroring.
+   */
+  PICTURES_DIR: z.string().optional(),
+
+  /**
    * A built frontend to serve from this process. Unset means API only, which
    * is how local development runs (Vite serves the studio and proxies here).
    */
@@ -31,6 +38,10 @@ const envSchema = z.object({
 
   /** fal.ai — the primary model aggregator. */
   FAL_KEY: z.string().optional(),
+
+  /** HiAPI — unified async media API (https://api.hiapi.sh). Same shape as fal. */
+  HIAPI_KEY: z.string().optional(),
+  HIAPI_BASE_URL: z.string().url().default("https://api.hiapi.sh"),
 
   /** OpenAI — used for Sora, which fal.ai does not host, and for planning. */
   OPENAI_API_KEY: z.string().optional(),
@@ -76,6 +87,7 @@ export type Config = z.infer<typeof envSchema> & {
   providers: {
     fal: boolean;
     openai: boolean;
+    hiapi: boolean;
     anthropic: boolean;
   };
 };
@@ -109,6 +121,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
     providers: {
       fal: Boolean(value.FAL_KEY),
       openai: Boolean(value.OPENAI_API_KEY),
+      hiapi: Boolean(value.HIAPI_KEY),
       anthropic: Boolean(value.ANTHROPIC_API_KEY),
     },
   };

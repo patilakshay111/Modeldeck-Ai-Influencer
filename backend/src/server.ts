@@ -7,7 +7,8 @@
  * service failing to start.
  */
 
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
@@ -19,10 +20,15 @@ import { UserStore } from "./auth/users.js";
 import { JobStore } from "./jobs/store.js";
 import { CollectionStore } from "./data/collections.js";
 import { CanvasStore } from "./data/canvases.js";
+import {
+  isSeedableEmail,
+  seedCanvasesForUsers,
+} from "./data/canvas-presets.js";
 import { TemplateStore } from "./data/templates.js";
 import { AgentStore } from "./agent/store.js";
 import { LocalStorage } from "./storage/local.js";
 import { FalProvider } from "./providers/fal.js";
+import { HiApiProvider } from "./providers/hiapi.js";
 import { OpenAiProvider } from "./providers/openai.js";
 import { MODELS } from "./models/registry.js";
 import type { GenerationProvider } from "./providers/types.js";
@@ -32,6 +38,13 @@ import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerCanvasRoutes } from "./routes/canvas.js";
 import { registerAgentRoutes } from "./routes/agent.js";
 import type { AppContext } from "./context.js";
+
+const mimeFor = (ext: string): string => {
+  if (ext === ".png") return "image/png";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".gif") return "image/gif";
+  return "image/jpeg";
+};
 
 /**
  * The template catalogue ships with the repository, but the data directory
@@ -80,23 +93,94 @@ export const buildApp = async (): Promise<Fastify.FastifyInstance> => {
   mkdirSync(dataRoot, { recursive: true });
   seedTemplates(dataRoot);
 
+  /**
+   * Resolve a local reference image to a data URI for providers that run in
+   * the cloud (HiAPI cannot pull localhost or site-relative files off this
+   * host). Handles backend `/media/...` uploads and frontend `/assets/...`
+   * portraits; public URLs return null and pass through untouched. Paths
+   * are jailed to the two roots so `..` segments cannot escape.
+   */
+  const frontendPublicDir = resolve(process.cwd(), "..", "frontend", "public");
+  const inlineLocalFile = (url: string): string | null => {
+    const origin = config.PUBLIC_ORIGIN.replace(/\/+$/, "");
+    let file: string | null = null;
+    if (url.startsWith("/")) {
+      file = url.startsWith("/media/")
+        ? join(storageRoot, "media", url.slice("/media/".length))
+        : join(frontendPublicDir, url);
+    } else if (url.startsWith(`${origin}/`)) {
+      const rest = url.slice(origin.length);
+      if (rest.startsWith("/media/")) {
+        file = join(storageRoot, "media", rest.slice("/media/".length));
+      } else if (rest.startsWith("/assets/")) {
+        file = join(frontendPublicDir, rest);
+      } else {
+        return null;
+      }
+    } else {
+      return null;
+    }
+    const roots = [storageRoot, frontendPublicDir];
+    if (!roots.some((root) => file!.startsWith(root))) return null;
+    if (!existsSync(file)) return null;
+    try {
+      const bytes = readFileSync(file);
+      if (bytes.length === 0 || bytes.length > 8 * 1024 * 1024) return null;
+      const mime = mimeFor(extname(file).toLowerCase());
+      return `data:${mime};base64,${bytes.toString("base64")}`;
+    } catch {
+      return null;
+    }
+  };
+
+  // Generations also land in a user-visible folder (Pictures\ModelDeck on
+  // Windows) so finished work is browsable without the app. PICTURES_DIR
+  // overrides it; "off" disables mirroring; other platforms get none by
+  // default (headless hosts have no Pictures folder to speak of).
+  const mirrorDir =
+    config.PICTURES_DIR === "off"
+      ? undefined
+      : config.PICTURES_DIR
+        ? resolve(process.cwd(), config.PICTURES_DIR)
+        : process.platform === "win32"
+          ? join(homedir(), "Pictures", "ModelDeck")
+          : undefined;
+
   const providers = new Map<string, GenerationProvider>([
     ["fal", new FalProvider(config.FAL_KEY)],
+    ["hiapi", new HiApiProvider(config.HIAPI_KEY, config.HIAPI_BASE_URL, inlineLocalFile)],
     ["openai", new OpenAiProvider(config.OPENAI_API_KEY)],
   ]);
 
   const context: AppContext = {
     config,
     users: new UserStore(join(dataRoot, "users.json")),
-    jobs: new JobStore(),
+    jobs: new JobStore(join(dataRoot, "jobs.json")),
     collections: new CollectionStore(join(dataRoot, "collections.json")),
     canvases: new CanvasStore(join(dataRoot, "canvases.json")),
     templates: new TemplateStore(join(dataRoot, "character-templates.json")),
     agent: new AgentStore(join(dataRoot, "agent.json")),
-    storage: new LocalStorage(join(storageRoot, "media"), config.PUBLIC_ORIGIN),
+    storage: new LocalStorage(join(storageRoot, "media"), config.PUBLIC_ORIGIN, mirrorDir),
     providers,
     providerFor: (providerId: string) => providers.get(providerId),
   };
+
+  // Seed the preset canvases for existing real accounts (new accounts are
+  // seeded at registration). Idempotent: tombstones keep deletes deleted.
+  try {
+    const usersFile = JSON.parse(
+      readFileSync(join(dataRoot, "users.json"), "utf8"),
+    ) as { users?: Array<{ id: string; email?: string }> };
+    const ids = (usersFile.users ?? [])
+      .filter(
+        (user) =>
+          typeof user.email === "string" && isSeedableEmail(user.email),
+      )
+      .map((user) => user.id);
+    if (ids.length > 0) seedCanvasesForUsers(context.canvases, ids);
+  } catch {
+    // No users file yet — registration seeds new accounts as they arrive.
+  }
 
   const app = Fastify({
     // Reference images arrive as base64 data URLs (the upload schema allows

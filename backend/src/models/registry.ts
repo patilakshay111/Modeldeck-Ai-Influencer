@@ -18,7 +18,9 @@
  * visible instead of absent.
  */
 
-export type ProviderId = "fal" | "openai" | "direct";
+import { HIAPI_MODELS } from "./hiapi-catalog.js";
+
+export type ProviderId = "fal" | "openai" | "hiapi" | "direct";
 
 export type ModelTask =
   | "text-to-image"
@@ -1407,6 +1409,12 @@ export const MODELS: readonly ModelDefinition[] = [
     buildInput: (input) => imageToVideo(input),
   },
 
+  // ── HiAPI (same async shape as fal: POST /v1/tasks → poll) ──────────────
+  // Full image + video catalog lives in ./hiapi-catalog.ts (one row per
+  // HiAPI capability id, priced at HiAPI's own rates). Add more by adding
+  // a row there — no provider or route changes needed.
+  ...HIAPI_MODELS,
+
   // ── Image understanding ──────────────────────────────────────────────────
   {
     key: "bagel",
@@ -1436,12 +1444,43 @@ const BY_KEY = new Map(MODELS.map((model) => [model.key, model]));
 export const findModel = (key: string): ModelDefinition | undefined =>
   BY_KEY.get(key);
 
+/**
+ * The model to actually run when reference images are attached. A
+ * text-to-image model cannot consume references — its paired edit/
+ * character variant can (same provider, usually the same price). When no
+ * variant exists the original model is returned and callers fail loudly
+ * instead of silently generating without the character.
+ */
+export const modelForReferences = (
+  model: ModelDefinition,
+  hasReferences: boolean,
+): ModelDefinition => {
+  if (!hasReferences || model.acceptsReferenceImages) return model;
+  const candidates = [
+    `${model.key}-edit`,
+    model.key.replace(/-text$/, "-edit"),
+  ];
+  for (const candidate of candidates) {
+    const paired = BY_KEY.get(candidate);
+    if (
+      paired &&
+      paired.key !== model.key &&
+      paired.provider === model.provider &&
+      paired.task === "image-to-image"
+    ) {
+      return paired;
+    }
+  }
+  return model;
+};
+
 /** The catalogue as the API exposes it: no provider internals, no keys. */
 export const publicCatalogue = (
   includeSpicy = false,
 ): Array<{
   key: string;
   displayName: string;
+  provider: ProviderId;
   task: ModelTask;
   available: boolean;
   unavailableReason?: string;
@@ -1455,6 +1494,7 @@ export const publicCatalogue = (
   MODELS.map((model) => ({
     key: model.key,
     displayName: model.displayName,
+    provider: model.provider,
     task: model.task,
     available: model.available,
     ...(model.unavailableReason === undefined
