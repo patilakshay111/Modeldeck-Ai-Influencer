@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest an idea for ModelDeck
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep it to one idea per issue so we can assign and close it fast.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What pain does this solve?
+      placeholder: "I can't tell which model is cheapest before I click Run..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should change? Which page/file?
+      placeholder: "Add cost badge on Studio model picker (frontend/src/pages/Studio.tsx)..."
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - frontend
+        - backend
+        - docs
+        - canvas
+        - agent
+        - mcp
+    validations:
+      required: false

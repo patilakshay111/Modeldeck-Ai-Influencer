@@ -1,0 +1,53 @@
+name: Bug report
+description: Report something broken in the studio, canvas, agent, or API
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Fill this out so we can reproduce quickly.
+        No API keys in the report please.
+  - type: input
+    id: area
+    attributes:
+      label: Area
+      description: Where did it break?
+      placeholder: "e.g. Studio / Canvas / Agent / MCP / Deploy"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw vs what you expected
+      placeholder: "Clicking Run on canvas node does nothing, expected job to start..."
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Repro steps
+      description: Minimal steps to reproduce
+      value: |
+        1. Go to ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: Local or Render? Node version? Browser?
+      placeholder: "local, Node 24.18, Chrome 131"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / screenshots
+      description: Paste backend terminal output, browser console, or drop screenshots
+      render: shell
+    validations:
+      required: false
