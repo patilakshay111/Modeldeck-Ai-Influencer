@@ -57,6 +57,8 @@ export interface Influencer {
   kitStatus: "none" | "building" | "ready" | "failed";
   /** In-flight kit generation jobs, keyed by model. */
   kitJobs: InfluencerKitJob[];
+  /** Model chosen to build the kit's images, when the user picked one. */
+  kitModel?: string;
   createdAt: number;
 }
 
@@ -125,6 +127,7 @@ export class CollectionStore {
       references?: CharacterReference[];
       spec?: string;
       kitJobs?: InfluencerKitJob[];
+      kitModel?: string;
     },
   ): Influencer {
     const handle = normalizeHandle(input.handle);
@@ -147,6 +150,7 @@ export class CollectionStore {
       version: 1,
       kitStatus: input.kitStatus ?? "none",
       kitJobs: input.kitJobs ?? [],
+      ...(input.kitModel ? { kitModel: input.kitModel } : {}),
       createdAt: Date.now(),
     };
     this.file.influencers.push(influencer);

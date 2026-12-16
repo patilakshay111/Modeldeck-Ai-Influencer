@@ -51,6 +51,9 @@ export const ModelPicker = ({
                 onClick={() => onSelect(model)}
               >
                 <span className="model-name">{model.displayName}</span>
+                <span className={`badge provider-${model.provider}`}>
+                  {model.provider}
+                </span>
                 {model.spicy ? (
                   <span className="badge spicy">spicy</span>
                 ) : null}

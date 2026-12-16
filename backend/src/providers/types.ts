@@ -48,7 +48,7 @@ export interface ResultBundle {
 }
 
 export interface GenerationProvider {
-  readonly id: "fal" | "openai" | "waveSpeed";
+  readonly id: "fal" | "openai" | "hiapi" | "waveSpeed";
   /** True when this host holds a key for the provider. */
   readonly configured: boolean;
   submit(

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, type Influencer } from "../lib/api";
+import { api, type Influencer, type ModelSummary } from "../lib/api";
 import { uploadReference } from "../lib/upload";
+import { firstPrice } from "../components/ModelPicker";
 
 /**
  * Avatar builder.
@@ -14,6 +15,9 @@ export const AvatarPage = () => {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [image, setImage] = useState<string | null>(null);
+  /** Kit model key; "" = dedicated Flux kit models (the default). */
+  const [kitModel, setKitModel] = useState("");
+  const [models, setModels] = useState<ModelSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
@@ -31,7 +35,17 @@ export const AvatarPage = () => {
 
   useEffect(() => {
     void reload();
+    void api
+      .models()
+      .then(({ models: list }) => setModels(list))
+      .catch(() => undefined);
   }, []);
+
+  /** Kit-building candidates: edit models that can consume the face photo. */
+  const kitOptions = models.filter(
+    (m) => m.available && m.acceptsReferenceImages && m.task === "image-to-image",
+  );
+  const kitProviders = Array.from(new Set(kitOptions.map((m) => m.provider)));
 
   const pickImage = async (files: FileList | null) => {
     if (!files?.[0]) return;
@@ -58,6 +72,7 @@ export const AvatarPage = () => {
         name: name || handle,
         description,
         image,
+        kitModel: kitModel || undefined,
       });
       setSaved(`@${influencer.handle} is ready.`);
       setHandle("");
@@ -110,6 +125,30 @@ export const AvatarPage = () => {
             placeholder="Cozy attic bedroom, burgundy knit. For your own reference."
           />
         </label>
+        <label>
+          Kit model (turnaround + full body)
+          <select
+            value={kitModel}
+            onChange={(event) => setKitModel(event.target.value)}
+          >
+            <option value="">Default kit models (Flux)</option>
+            {kitProviders.map((provider) => (
+              <optgroup key={provider} label={provider}>
+                {kitOptions
+                  .filter((m) => m.provider === provider)
+                  .map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.displayName} · {firstPrice(m)} cr
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+          <small className="muted">
+            Builds the turnaround and full-body kit images from your face
+            photo. Leave on Default for the dedicated Flux kit models.
+          </small>
+        </label>
 
         <div className="row">
           <input
@@ -141,6 +180,13 @@ export const AvatarPage = () => {
             <div className="body">
               <strong>@{influencer.handle}</strong>
               <span className="muted small">{influencer.name}</span>
+              {influencer.kitModel ? (
+                <span className="muted small">
+                  Kit model:{" "}
+                  {models.find((m) => m.key === influencer.kitModel)
+                    ?.displayName ?? influencer.kitModel}
+                </span>
+              ) : null}
               {influencer.description ? (
                 <span className="muted small">{influencer.description}</span>
               ) : null}

@@ -70,6 +70,9 @@ export const ModelsPage = () => {
                   <span className="model-cell-text">
                     <strong>
                       {model.displayName}
+                      <span className={`badge provider-${model.provider}`}>
+                        {model.provider}
+                      </span>
                       {model.spicy ? (
                         <span className="badge spicy">spicy</span>
                       ) : null}

@@ -1137,9 +1137,50 @@ button.model.selected {
   padding: 9px 12px;
   font-size: 12px;
   color: var(--muted);
-  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.result-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.result-caption {
+  align-items: flex-start;
+}
+.result-meta-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.result-caption.open .result-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.result-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.result-actions {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.result-actions .more-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.download-btn {
+  flex: none;
 }
 .empty {
   grid-column: 1 / -1;
@@ -1393,20 +1434,45 @@ button.model.selected {
   background: rgba(255, 45, 138, 0.14);
   color: var(--pink-3);
 }
+.badge.provider-fal {
+  border-color: rgba(120, 170, 255, 0.4);
+  background: rgba(120, 170, 255, 0.12);
+  color: #9cc2ff;
+}
+.badge.provider-hiapi {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.12);
+  color: #6ee7b7;
+}
+.badge.provider-openai {
+  border-color: rgba(200, 200, 220, 0.35);
+  background: rgba(200, 200, 220, 0.1);
+}
+.provider-filter {
+  gap: 6px;
+  padding: 8px 12px 0;
+  flex-wrap: wrap;
+}
 
 .mention-wrap {
   position: relative;
+}
+/* While the picker is open, the wrap must paint above whatever follows it
+   (settings row, canvas chrome) so the menu is never covered. */
+.mention-wrap:has(.mention-menu) {
+  z-index: 30;
 }
 .mention-menu {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(100% - 2px);
-  z-index: 20;
+  top: calc(100% + 4px);
+  z-index: 30;
+  max-height: 240px;
+  overflow-y: auto;
   background: var(--card-2);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
-  overflow: hidden;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
 }
 .mention-menu button {
@@ -1675,6 +1741,12 @@ pre.code {
   position: absolute;
   inset: 0;
   overflow: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.canvas-surface.panning,
+.canvas-surface.panning * {
+  cursor: grabbing !important;
 }
 .canvas-inner {
   position: relative;
@@ -1687,7 +1759,10 @@ pre.code {
   background: var(--card);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-md);
-  overflow: hidden;
+  /* Visible so port dots can straddle the left/right borders (centred on
+     the edge, half in / half out). Inner rounding is handled by the
+     preview's own overflow + radius. */
+  overflow: visible;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
   user-select: none;
 }
@@ -1749,7 +1824,11 @@ pre.code {
 }
 .node-ports {
   position: absolute;
-  width: 100%;
+  /* Extended 14px past each border so the 28px port buttons centre their
+     dots exactly on the node edges — wires then join circle edge to
+     circle edge. */
+  left: -14px;
+  right: -14px;
   top: 50%;
   display: flex;
   justify-content: space-between;
@@ -1817,6 +1896,21 @@ pre.code {
   overflow: visible;
   pointer-events: none;
 }
+/*Fat invisible stroke over each wire so it's easy to click-select; the
+  visual thread brightens on hover, and thickens while selected.*/
+.wire-hit {
+  stroke: transparent;
+  stroke-width: 16px;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.wire-g:hover .wire-visual {
+  stroke: var(--pink-2);
+  stroke-width: 3px;
+}
+.wire-g.selected .wire-visual {
+  filter: drop-shadow(0 0 5px rgba(255, 45, 138, 0.65));
+}
 .canvas-toolbar {
   position: absolute;
   left: 18px;
@@ -1848,6 +1942,24 @@ pre.code {
 .canvas-hint > span + span::before {
   content: "· ";
   color: rgba(255, 255, 255, 0.22);
+}
+.zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.zoom-controls .zoom-btn {
+  padding: 2px 8px;
+  min-width: 28px;
+  font-size: 14px;
+  line-height: 1.2;
+}
+.zoom-controls .zoom-pct {
+  padding: 2px 6px;
+  min-width: 46px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 .canvas-name {
   color: var(--text);

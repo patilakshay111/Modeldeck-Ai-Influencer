@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Influencer, type ModelSummary } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ModelPicker } from "../components/ModelPicker";
+import { AssetCaption } from "../components/AssetCaption";
 import { MentionInput, mentionedCharacters } from "../components/MentionInput";
 import { uploadReference } from "../lib/upload";
 import { toast } from "../components/Toast";
@@ -33,7 +34,14 @@ export const Studio = ({ mode = "image" }: { mode?: StudioMode }) => {
   const [references, setReferences] = useState<string[]>([]);
   const [influencers, setInfluencers] = useState<Influencer[]>([]);
   const [results, setResults] = useState<
-    Array<{ url: string; isVideo: boolean; prompt: string; modelKey: string }>
+    Array<{
+      url: string;
+      isVideo: boolean;
+      prompt: string;
+      modelKey: string;
+      displayName?: string;
+      provider?: string;
+    }>
   >([]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -41,9 +49,27 @@ export const Studio = ({ mode = "image" }: { mode?: StudioMode }) => {
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   const allowed = useMemo(() => new Set(TASKS[mode]), [mode]);
-  const visibleModels = useMemo(
-    () => models.filter((model) => allowed.has(model.task)),
+  /** Provider filter: "all" or one provider id ("fal" / "hiapi" / ...). */
+  const [providerFilter, setProviderFilter] = useState<string>("all");
+  const providersInTab = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          models
+            .filter((model) => allowed.has(model.task))
+            .map((model) => model.provider),
+        ),
+      ).sort(),
     [models, allowed],
+  );
+  const visibleModels = useMemo(
+    () =>
+      models.filter(
+        (model) =>
+          allowed.has(model.task) &&
+          (providerFilter === "all" || model.provider === providerFilter),
+      ),
+    [models, allowed, providerFilter],
   );
 
   const mentioned = useMemo(
@@ -98,6 +124,8 @@ export const Studio = ({ mode = "image" }: { mode?: StudioMode }) => {
           isVideo: asset.isVideo,
           prompt: "",
           modelKey: job.modelKey,
+          displayName: job.displayName,
+          provider: job.provider,
         }));
       }
       if (job.status === "failed") {
@@ -131,6 +159,8 @@ export const Studio = ({ mode = "image" }: { mode?: StudioMode }) => {
           ...asset,
           prompt: prompt.trim(),
           modelKey: model.key,
+          displayName: model.displayName,
+          provider: model.provider,
         })),
       );
       await refresh();
@@ -168,6 +198,20 @@ export const Studio = ({ mode = "image" }: { mode?: StudioMode }) => {
   return (
     <div className="studio-body">
       <aside className="model-pane">
+        {providersInTab.length > 1 ? (
+          <div className="row provider-filter">
+            {(["all", ...providersInTab] as string[]).map((id) => (
+              <button
+                type="button"
+                key={id}
+                className={providerFilter === id ? "chip ok" : "chip outline"}
+                onClick={() => setProviderFilter(id)}
+              >
+                {id}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <ModelPicker
           models={visibleModels}
           selected={modelKey}
@@ -359,10 +403,13 @@ export const Studio = ({ mode = "image" }: { mode?: StudioMode }) => {
                 ) : (
                   <img src={result.url} alt={result.prompt} />
                 )}
-                <figcaption>
-                  {result.modelKey}
-                  {result.prompt ? ` · ${result.prompt}` : ""}
-                </figcaption>
+                <AssetCaption
+                  displayName={result.displayName}
+                  modelKey={result.modelKey}
+                  provider={result.provider}
+                  prompt={result.prompt}
+                  url={result.url}
+                />
               </figure>
             ))
           )}

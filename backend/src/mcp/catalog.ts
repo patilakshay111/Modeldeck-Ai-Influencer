@@ -176,6 +176,7 @@ export const TOOLS: McpToolDef[] = [
         description: optStr("Short description."),
         image: str("Face anchor image URL."),
         buildKit: { type: "boolean", description: "Build the identity kit (default true)." },
+        kitModel: optStr("Optional edit/character model key to build the kit images with (e.g. \"hiapi-nano-3-edit\"). Defaults to the Flux kit models."),
       },
       ["handle", "image"],
     ),

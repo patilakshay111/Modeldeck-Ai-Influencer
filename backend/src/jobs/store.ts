@@ -13,6 +13,8 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { ProviderId } from "../models/registry.js";
 import type { GeneratedAsset, JobState } from "../providers/types.js";
 
@@ -43,8 +45,42 @@ export interface NewJob {
   costMillicredits: number;
 }
 
+interface JobFile {
+  version: 1;
+  jobs: Job[];
+}
+
 export class JobStore {
   private readonly jobs = new Map<string, Job>();
+  private readonly path: string | undefined;
+
+  /**
+   * When a path is given, jobs persist to disk (model, prompt, assets and
+   * state survive a restart, so the Library keeps its history). Without a
+   * path the store is in-memory, as before.
+   */
+  constructor(path?: string) {
+    this.path = path;
+    if (!path) return;
+    try {
+      const file = JSON.parse(readFileSync(path, "utf8")) as JobFile;
+      for (const job of file.jobs ?? []) {
+        if (job && typeof job.id === "string") this.jobs.set(job.id, job);
+      }
+    } catch {
+      // No file yet (first boot) or unreadable — start empty.
+    }
+  }
+
+  private persist(): void {
+    if (!this.path) return;
+    mkdirSync(dirname(this.path), { recursive: true });
+    writeFileSync(
+      this.path,
+      JSON.stringify({ version: 1, jobs: [...this.jobs.values()] }, null, 1),
+      "utf8",
+    );
+  }
 
   create(input: NewJob): Job {
     const now = Date.now();
@@ -64,6 +100,7 @@ export class JobStore {
       costMillicredits: input.costMillicredits,
     };
     this.jobs.set(job.id, job);
+    this.persist();
     return job;
   }
 
@@ -82,6 +119,7 @@ export class JobStore {
     const job = this.jobs.get(id);
     if (!job) return undefined;
     Object.assign(job, patch, { updatedAt: Date.now() });
+    this.persist();
     return job;
   }
 
