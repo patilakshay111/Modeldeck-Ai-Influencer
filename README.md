@@ -446,6 +446,17 @@ Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
 
 See [SECURITY.md](SECURITY.md) for how to report vulnerabilities.
 
+## Contributors
+
+Thanks to everyone who helps build ModelDeck! Want in? Pick a
+[`good first issue`](https://github.com/patilakshay111/Modeldeck-Ai-Influencer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+
+| Contributor | |
+|---|---|
+| **Akshay Patil** — [@patilakshay111](https://github.com/patilakshay111) | Creator / maintainer |
+
+Full graph: [Contributors](https://github.com/patilakshay111/Modeldeck-Ai-Influencer/graphs/contributors)
+
 ## Author
 
 **Akshay Patil** — [@patilakshay111](https://github.com/patilakshay111)
