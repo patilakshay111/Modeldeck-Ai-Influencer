@@ -85,6 +85,7 @@ export const CanvasEditor = ({ canvasId }: { canvasId: string }) => {
   const [models, setModels] = useState<ModelSummary[]>([]);
   const [characters, setCharacters] = useState<Influencer[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [videoAspect, setVideoAspect] = useState<Record<string, number>>({});
   /** The clicked wire (source → target), deletable via Delete key/button. */
   const [selectedWire, setSelectedWire] = useState<{
     from: string;
@@ -726,7 +727,7 @@ export const CanvasEditor = ({ canvasId }: { canvasId: string }) => {
       setPorts(next);
       setNodeRects(rects);
     }
-  }, [canvas]);
+  }, [canvas, videoAspect]);
 
   useLayoutEffect(() => {
     measurePorts();
@@ -953,10 +954,32 @@ export const CanvasEditor = ({ canvasId }: { canvasId: string }) => {
                 </div>
 
                 <div className="node-body">
-                  <div className="node-preview">
+                  <div
+                  className="node-preview"
+                  style={
+                    node.data.outputKind === "video" && videoAspect[node.id]
+                      ? { aspectRatio: String(videoAspect[node.id]) }
+                      : undefined
+                  }
+                >
                     {node.data.output ? (
                       node.data.outputKind === "video" ? (
-                        <video src={node.data.output} muted loop playsInline controls />
+                        <video
+                          src={node.data.output}
+                          muted
+                          loop
+                          playsInline
+                          controls
+                          onLoadedMetadata={(event) => {
+                            const v = event.currentTarget;
+                            if (v.videoWidth && v.videoHeight) {
+                              setVideoAspect((prev) => ({
+                                ...prev,
+                                [node.id]: v.videoWidth / v.videoHeight,
+                              }));
+                            }
+                          }}
+                        />
                       ) : (
                         <img src={node.data.output} alt="result" />
                       )
